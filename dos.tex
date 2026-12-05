@@ -7181,7 +7181,7 @@ system by first scanning the \emph{FileSystem.resource}\mkey{FileSystem.resource
 for an entry whose {\tt DOSTYPE}\key{DOSTYPE}
 matches. If nothing is found there, loading the handler remains to the first
 process requiring it. Additional details depend on nature of the handler or file system
-and are discussed in section~\ref{sec:handlerstartup}.
+and are discussed in section~\ref{sec:handlerstartup} and~\ref{sec:filesysres}.
 \smallbreak{}
 
 {\tt dol\_GlobVec}\mkey{dol\_GlobVec} identifies the nature of the
@@ -8043,7 +8043,8 @@ affect the {\tt DosEnvec} structure.
 
 The {\tt FORCELOAD}\mkey{FORCELOAD} keyword of the mountlist\key{Mountlist} is
 also a Boolean flag, that, if set to 1, indicates to the
-{\tt Mount}\key{Mount (command)} command not to scan \emph{FileSystem.resource}\key{FileSystem.resource} for a
+{\tt Mount}\key{Mount (command)} command not to scan
+\emph{FileSystem.resource}\key{FileSystem.resource}, see section~\ref{sec:filesysres}, for a
 fitting dos type but rather forcibly load the file system from
 the path indicated by the {\tt FILESYSTEM}\key{FILESYSTEM}
 keyword. This option is also useful for testing, namely to prevent that
@@ -19245,6 +19246,240 @@ files.\mkey{Deleted Block}
 This makes it particularly easy for disk salvage tools to identify which
 keys are actually still in active use and which have been scratched on
 purpose.
+
+\section{The FileSystem.resource} \label{sec:filesysres}
+
+\emph{FileSystem.resource}\mkey{FileSystem.resource} implements a cache for
+file systems. While it is not a part of \emph{dos.library}, it still
+satisfies an important need, namely to reuse the code of file systems
+multiple times from one single copy in memory. While this is not an issue
+for the FFS\key{Fast File System (FFS)} which is in ROM anyhow, it would be
+wasteful to load identical copies of disk-based file systems multiple
+times, for example to manage data on several partitions of a hard-disk by
+the same file system.
+\smallbreak{}
+
+\emph{FileSystem.resource} consists of a list of several nodes, each describing
+one file system. Each file system on this list is described by a four letter
+{\tt DosType}, see table~\ref{table:ffsflavours} in
+section~\ref{sec:filesysstartup}, a BPTR to a segment list\key{SegmentList}
+containing the code of the file system, and several additional elements from
+which a {\tt DosList}\key{DosList} structure, see
+section~\ref{sec:mountdoslist}, can be populated. Thus, all the necessary
+information to mount a partition or medium with a given file system is
+present.
+\smallbreak{}
+
+Prior to version 36 of Kickstart, it was the responsibility of the first
+auto-booting disk driver such as a SCSI host adapter to create the resource
+and populate it by the file systems it found in the Rigid Disk Block
+(RDB)\key{Rigid Disk Block (RDB)}, though nowadays Kickstart already initializes
+the resource and populates it by the entries describing the ROM file system,
+namely the FFS\key{Fast File System (FFS)}.
+\smallskip{}
+
+Whenever a file system is needed, for example by the
+\emph{Mount}\key{Mount (command)} command, see chapter~\ref{sec:handlers},
+it is first checked whether a file system of a matching {\tt DosType} is
+already present in \emph{FileSystem.resource}, and if so, its segment stored
+there is used. For \emph{Mount}, this can be overridden, however, by
+the {\tt FORCELOAD}\key{FORCELOAD} keyword in the mount list, for details see
+section~\ref{sec:envec}.
+\medskip{}
+
+The base structure of the resource can be obtained through the
+{\tt OpenResource()} function of exec. Its structure, documented in
+{\tt resources/filesysres.h} reads as follows:
+
+\begin{verbatim}
+struct FileSysResource {
+    struct Node fsr_Node;          /* on resource list */
+    char   *fsr_Creator;           /* name of creator  */
+    struct List fsr_FileSysEntries;/* list of FileSysEntries */
+};
+\end{verbatim}
+
+The {\tt fsr\_Node}\mkey{fsr\_Node} structure is a regular exec node that keeps the resource
+in the list of all resources maintained by exec. {\tt fsr\_Creator}\mkey{fsr\_Creator} points
+to a string describing the element that created the resource. It serves no
+practical purpose and is nowadays filled by the version string of
+\emph{FileSystem.resource} itself. {\tt fsr\_FileSysEntries} is a list of nodes
+each of which describes one file system.
+
+\punchline{Not a Library!}{Unlike many other resources, FileSystem.resource
+is not a library and does not contain library vectors to service
+functions. It is a purely passive structure buffering information to file
+systems known to the system.}
+
+Each node in the {\tt fsr\_FileSysEntries}\mkey{fsr\_FileSysEntries} list reads as follows:
+
+\begin{verbatim}
+struct FileSysEntry {
+    struct Node fse_Node;       /* in fsr_FileSysEntries   */
+                                /* ln_Name is its creator  */
+    ULONG   fse_DosType;        /* DosType of this FileSys */
+    ULONG   fse_Version;        /* Version of this FileSys */
+    ULONG   fse_PatchFlags;     /* bits identifying which  */
+                                /* elements of a DosList   */
+                                /* need to be patched      */
+    ULONG   fse_Type;           /* node type: DLT_DEVICE   */
+    CPTR    fse_Task;           /* not used                */
+    BPTR    fse_Lock;           /* not used                */
+    BSTR    fse_Handler;        /* filename to load        */
+    ULONG   fse_StackSize;      /* stack size required     */
+    LONG    fse_Priority;       /* task priority           */
+    BPTR    fse_Startup;        /* startup value           */
+    BPTR    fse_SegList;        /* code of the file system */
+    BPTR    fse_GlobalVec;      /* BCPL global vector      */
+};
+\end{verbatim}
+
+The elements of this structure are as follows: {\tt fse\_Node}\mkey{fse\_Node} queues up
+all file systems in the resource. The
+name of the node, i.e. {\tt fse\_Node.ln\_Name} serves no particular
+purpose. For the entries created by Kickstart itself, it points to the name
+of \emph{FileSystem.resource} itself, though this string is actually never
+required nor used.
+\smallbreak{}
+
+{\tt fse\_DosType}\mkey{fse\_DosType} identifies the type of the file system as four-letter
+identifier. This is an entry from table~\ref{table:ffsflavours} and mirrors
+the {\tt DOSTYPE} keyword in the mount list, see
+section~\ref{sec:envec}. File systems are matched by this type, and to
+locate a file system, the \emph{Mount} command or auto-booting drivers scan
+the nodes of the resource for this type.
+\smallskip{}
+
+{\tt fse\_Version}\mkey{fse\_Version} is the major version of the file system in the upper 16
+bits and its minor revision the lower 16 bits. For example, it is {\tt (47<{}<16)|3}
+for Kickstart 3.2. When adding file systems to the resource, vendors shall
+check this element and only replace an existing file system if {\tt
+  fse\_Version} is higher. In particular, as \emph{FileSystem.resource} may
+have already been created by an auto-boot capable driver, Kickstart also only
+creates or updates entries if the ROM version is higher than the version
+already present in the resource.
+\smallbreak{}
+
+{\tt fse\_PatchFlags}\mkey{fse\_PatchFlags} identifies which of the subsequent elements, all 32
+bit long, should overwrite the elements of a {\tt DosList}\key{DosList}
+structure of chapter~\ref{sec:devicelist} used to mount a partition with the
+given file system. Bits are interpreted from the
+LSB end upwards, such that a set bit~0 identifies that {\tt fse\_Type} in
+{\tt FileSysEntry} shall overwrite {\tt dol\_Type} in {\tt DosList}, bit~1
+identifies that {\tt fse\_Task} shall be substituted into {\tt dol\_Task}
+and so on. However, most of the {\tt DosList} elements should be never
+substituted as they are filled by other components of AmigaDOS, and thus
+only a small subset of the bits do actually make sense. In particular, a
+value of {\tt 0x180} substitutes {\tt fse\_SegList} and {\tt fse\_GlobalVec}
+into {\tt dol\_SegList} and {\tt dol\_GlobVec}.
+\smallbreak{}
+
+{\tt fse\_Type}\mkey{fse\_Type} is the value that is substituted into {\tt dol\_Type}\key{dol\_Type} if bit
+0 of {\tt fse\_PatchFlags}\key{fse\_PatchFlags} is set. However, such patching shall never take
+place as {\tt dol\_Type} for {\tt DosList}\key{DosList} entries describing partitions
+need to be {\tt DLT\_DEVICE} anyhow, and changing the value would break the
+inner workings of AmigaDOS. In other words, bit 0 of {\tt fse\_PatchFlags}
+shall never be set, and {\tt fse\_Type} shall be left alone.
+\smallbreak{}
+
+{\tt fse\_Task}\mkey{fse\_Task} is substituted into {\tt dol\_Task}\key{dol\_Task} if bit 1 of
+{\tt fse\_PatchFlags} is set. Similar to the above, this substitution shall never
+be made as {\tt dol\_Task} points to the {\tt MsgPort} of a running file
+system. It is, however, the job of {\tt GetDeviceProc()}\key{GetDeviceProc()}
+to launch file systems and fill this element. For details of this mechanism,
+study section~\ref{sec:handlerstartup}.
+\smallbreak{}
+
+{\tt fse\_Lock}\mkey{fse\_Lock} is substituted into {\tt dol\_Lock}\key{dol\_Lock} if bit 2 of 
+{\tt fse\_PatchFlags} is set. Again, such a substitution shall never be made
+and bit 2 shall remain clear. In fact, {\tt dol\_Lock} is never used by
+entries of type {\tt DLT\_DEVICE}. Thus, this element shall also be left
+alone.
+\smallbreak{}
+
+{\tt fse\_Handler}\mkey{fse\_Handler} is substituted into {\tt dol\_Handler}\key{dol\_Handler} if bit 3 of 
+{\tt fse\_PatchFlags}\key{fse\_PatchFlags} is set. This element contains a BPTR to BSTR
+describing the path from which the file system is loaded. In almost all
+cases, such substitution makes no sense as the loaded file system segment
+should already be present in the resource, and at boot time when the
+resource is required, the path may not be available in first place. Thus, for
+all practical purposes, bit 3 of {\tt fse\_PatchFlags} should remain reset.
+\smallbreak{}
+
+{\tt fse\_StackSize}\mkey{fse\_StackSize} is substituted into {\tt dol\_StackSize}\key{dol\_StackSize} if bit 4 of
+{\tt fse\_PatchFlags} is set. This element describes the size of the stack
+in bytes for C and assembler style handlers, or the stack size in long words
+for BCPL style handlers. The type of the handler is identified by
+{\tt fse\_GlobalVec} according to table~\ref{table:gvvalues} in
+chapter~\ref{sec:devicelist}.
+\smallbreak{}
+
+{\tt fse\_Priority}\mkey{fse\_Priority} is substituted into
+{\tt dol\_Priority}\key{dol\_Priority} if bit 5 of
+{\tt fse\_PatchFlags}\key{fse\_PatchFlags} is set. This element describes the
+priority of the file system task once it is started up. Practical values are
+between 0 and 20, everything outside of -128 to 127 has an undefined effect
+as the exec scheduler operates on {\tt BYTE} based priorities.
+\smallbreak{}
+
+{\tt fse\_Startup}\mkey{fse\_Startup} is substituted into {\tt dol\_Startup}\key{dol\_Startup}
+if bit 6 of {\tt fse\_PatchFlags} is set. In almost all cases, this bit
+should remain cleared as {\tt dol\_Startup} typically describes the device, unit and
+geometry of the partition to mount, and overriding it would typically
+destroy this information and make a partition non-mountable. More details on
+{\tt dol\_Startup} is found in chapter~\ref{sec:devicelist}.
+\smallbreak{}
+
+{\tt fse\_SegList}\mkey{fse\_SegList} is substituted into {\tt dol\_SegList}
+if bit 7 of {\tt fse\_PatchFlags} is set. This is what you want to
+do as {\tt dol\_SegList} contains the BPTR to the segment
+list\key{SegmentList} of the loaded file system, and not providing the
+segment would defeat the purpose of \emph{FileSystem.resource}. Thus, bit 7 of
+{\tt fse\_PatchFlags} shall be set.
+\smallbreak{}
+
+{\tt fse\_GlobalVec}\mkey{fse\_GlobalVec} is substituted into
+{\tt dol\_GlobVec}\key{dol\_GlobVec} if bit 8 of
+{\tt fse\_PatchFlags}\key{fse\_PatchFlags} is set. This element describes
+the type of the file system and its startup mechanism, and distinguishes
+between C/assembler and BCPL startup code, and type of locking of the
+{\tt DosList} when starting up the handler. Values for this field are found
+in table~\ref{table:gvvalues} of chapter~\ref{sec:devicelist}. In general, C
+and assembler file systems should be preferred, and thus a typical value in
+this element would be~$-1$. As failing to use the wrong startup mechanism
+for a file system might be disastrous, it is advised to always have bit 8
+of {\tt fse\_PatchFlags} set.
+\smallskip{}
+
+While further bits of {\tt fse\_PatchFlags} substitute the ongoing 32-bit
+elements of a (suitably extended) {\tt FileSysEntry} structure into the
+additional elements of a {\tt DosList} structure, no particular advantage can
+be taken from this --- actually, only {\tt dol\_Name}\key{dol\_Name} could
+potentially be overridden in addition. As this is the name of the partition which
+usually comes from the mount list or the RDB, such substitution would rarely
+be beneficial.
+\smallskip{}
+
+In principle, only all the elements up the one substituted by the highest set
+bit in {\tt fse\_PatchFlags} need to be present in an {\tt FileSysEntry}
+structure, i.e. the structure may be truncated. For most practical cases,
+however, you \emph{do want} to include {\tt fse\_GlobalVec} anyhow, and thus
+full structure is needed in first place.
+\medskip{}
+
+It is generally advisable that each file system creates or update the entries in
+\emph{FileSystem.resource} that represent itself during its startup
+process. This way, loading a file system multiple times can be avoided. As
+the resource was originally intended to service the boot process when
+AmigaOs still operates singly threaded, no particular locking protocol for
+is documented. Thus, for the time being, any modifications to
+the resource or its {\tt FileSysEntry} structures should happen while
+multitasking is disabled with {\tt Forbid()}. If, during an update process,
+an older version of the same file system is found, its segment list in the
+{\tt fse\_SegList}\key{fse\_SegList} element shall not be unloaded as it may
+be still in use to service already mounted partitions or volumes. Instead,
+the BPTR to the segment list should just be overwritten.
+This means that in worst case some memory is lost.
 
 \chapter{Packet Documentation} \label{sec:packettypes}
 
