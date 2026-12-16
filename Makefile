@@ -1,7 +1,7 @@
 #**************************************************************************
 #** Copyright (c) 2023 THOR Software                                     **
 #**                                                                      **
-#** Written by Thomas Richter (THOR Software) for Accusoft               **
+#** Written by Thomas Richter (THOR Software) 				 **
 #** All Rights Reserved                                                  **
 #**************************************************************************
 #
